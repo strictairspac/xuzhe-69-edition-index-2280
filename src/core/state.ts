@@ -3,10 +3,17 @@ import { controls } from '../domain/controls'
 import { readState, writeState } from './storage'
 import { evaluate } from '../domain/analysis'
 import { validateFields } from './validation'
-import type { Item, Parameters, Role, Snapshot, State } from './types'
+import {
+  prepareImport, reconcile, selectGroups, fingerprintManuscript, parseManuscriptPayload,
+} from './manuscripts'
+import type { ImportOutcome } from './manuscripts'
+import type { Item, ManuscriptFile, Parameters, Role, Snapshot, State } from './types'
 
 export function createWorkspace() {
-  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
+  let current: State = readState() ?? {
+    items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator',
+    manuscripts: [], proposals: [], decisions: {},
+  }
   const observers = new Set<() => void>()
 
   function commit(next: State) {
@@ -16,6 +23,47 @@ export function createWorkspace() {
       for (const refresh of observers) refresh()
     }
     return error
+  }
+
+  function ingest(file: ManuscriptFile): ImportOutcome {
+    if (current.role === 'reader') return { ok: false, duplicate: false, message: '访客仅可查看来稿合并结果，不能导入来稿。' }
+    const fingerprint = fingerprintManuscript(file)
+    const duplicate = current.manuscripts.find(
+      manuscript => manuscript.file.manuscriptId === file.manuscriptId || manuscript.fingerprint === fingerprint,
+    )
+    if (duplicate) {
+      // 同一份来稿重试：只累计重试次数，不新增稿件/提案，也不触碰已选定的目标
+      const manuscripts = current.manuscripts.map(manuscript =>
+        manuscript === duplicate ? { ...manuscript, retryCount: manuscript.retryCount + 1 } : manuscript)
+      const error = commit({ ...current, manuscripts })
+      if (error) return { ok: false, duplicate: true, message: error }
+      const code = duplicate.file.code || duplicate.file.manuscriptId
+      return {
+        ok: true,
+        duplicate: true,
+        message: `来稿「${code}」此前已经入稿，本次重试未重复入稿；已选定的目标编号保持不变。`,
+      }
+    }
+
+    const now = new Date().toISOString()
+    const prepared = prepareImport(current, file, now)
+    const merged: State = {
+      ...current,
+      manuscripts: [...current.manuscripts, prepared.manuscript],
+      proposals: [...current.proposals, ...prepared.proposals],
+    }
+    const result = reconcile(merged.items, merged, now)
+    const error = commit({ ...merged, items: result.items, proposals: result.proposals })
+    if (error) return { ok: false, duplicate: false, message: error }
+    const code = file.code || file.manuscriptId
+    const conflictCount = result.groups.filter(group => !group.resolved).length
+    const cascadeText = prepared.cascadeCount ? `，并连带更新 ${prepared.cascadeCount} 条引用词头` : ''
+    const conflictText = conflictCount ? `；当前有 ${conflictCount} 处目标分歧等待选定` : '；无分歧改动已生效，可拿去排字'
+    return {
+      ok: true,
+      duplicate: false,
+      message: `来稿「${code}」已按整份入稿：${file.changes.length} 项改动${cascadeText}${conflictText}。`,
+    }
   }
 
   return {
@@ -65,6 +113,31 @@ export function createWorkspace() {
       if (current.handoffs.some(handoff => handoff.runId === runId)) return '这份记录已签发。'
       const handoffs = [{ runId, at: new Date().toISOString(), note: note.trim() }, ...current.handoffs]
       return commit({ ...current, handoffs })
+    },
+    /* ---------------- 来稿合并工作流 ---------------- */
+    importManuscript(file: ManuscriptFile): ImportOutcome {
+      return ingest(file)
+    },
+    importManuscriptText(raw: string): ImportOutcome[] {
+      const parsed = parseManuscriptPayload(raw)
+      if (parsed.error) return [{ ok: false, duplicate: false, message: parsed.error }]
+      return parsed.files.map(file => ingest(file))
+    },
+    resolveConflict(groupKey: string, proposalId: string): string {
+      if (current.role === 'reader') return '访客仅可查看分歧与选定结果。'
+      const groups = selectGroups(current, current.items)
+      const group = groups.find(candidate => candidate.key === groupKey)
+      if (!group) return '这处分歧已经不存在，请刷新后重试。'
+      if (!current.proposals.some(proposal => proposal.id === proposalId && proposal.recordId === group.recordId && proposal.field === group.field)) {
+        return '请选择一份有效的改法。'
+      }
+      const now = new Date().toISOString()
+      const next: State = {
+        ...current,
+        decisions: { ...current.decisions, [groupKey]: { groupKey, proposalId, at: now } },
+      }
+      const result = reconcile(next.items, next, now)
+      return commit({ ...next, items: result.items, proposals: result.proposals })
     },
   }
 }

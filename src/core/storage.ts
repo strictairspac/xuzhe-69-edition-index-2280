@@ -5,10 +5,20 @@ const key = meta.slug + ':workspace:v1'
 
 export function readState(): State | undefined {
   try {
-    const data = JSON.parse(localStorage.getItem(key) ?? 'null')
+    const data = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<State> | null
     if (!data || !Array.isArray(data.items) || !Array.isArray(data.runs) || !Array.isArray(data.handoffs)) return
-    if (!['operator', 'reviewer', 'reader'].includes(data.role)) return
-    return data
+    const role = data.role
+    if (role !== 'operator' && role !== 'reviewer' && role !== 'reader') return
+    // 旧版本状态缺少来稿合并字段时补齐默认值，保留已有记录与演算
+    return {
+      items: data.items,
+      runs: data.runs,
+      handoffs: data.handoffs,
+      role,
+      manuscripts: Array.isArray(data.manuscripts) ? data.manuscripts : [],
+      proposals: Array.isArray(data.proposals) ? data.proposals : [],
+      decisions: data.decisions && typeof data.decisions === 'object' ? data.decisions : {},
+    }
   } catch {
     return undefined
   }

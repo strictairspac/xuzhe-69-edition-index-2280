@@ -3,11 +3,15 @@ import { computed } from 'vue'
 import { meta } from '../core/workspace'
 import { evaluate } from '../domain/analysis'
 import { scenarios } from '../domain/controls'
+import { mergeStats, selectGroups } from '../core/manuscripts'
 import { useWorkspace } from '../store'
 import PlotPanel from '../components/PlotPanel.vue'
 
 const app = useWorkspace()
 const current = computed(() => app.state.runs[0]?.result ?? evaluate(app.state.items, scenarios[0].values))
+const mergeGroups = computed(() => selectGroups(app.state, app.state.items))
+const mergeOpen = computed(() => mergeGroups.value.filter(group => !group.resolved).length)
+const mergeReady = computed(() => mergeStats(app.state, app.state.items).applied)
 </script>
 
 <template>
@@ -23,6 +27,9 @@ const current = computed(() => app.state.runs[0]?.result ?? evaluate(app.state.i
     <div class="overview-grid">
       <section class="panel"><h2>今日工作</h2><p>{{ meta.scenario }}</p><ol class="inline-list"><li v-for="step in meta.playbook.slice(0, 3)" :key="step">{{ step }}</li></ol></section>
       <section class="panel"><h2>工作区进度</h2><p>{{ app.state.items.length }} 条{{ meta.unit }} · {{ app.state.runs.length }} 份演算 · {{ app.state.handoffs.length }} 份已签发交接凭证</p>
+        <p v-if="app.state.manuscripts.length">{{ app.state.manuscripts.length }} 份来稿已合并入稿 · {{ mergeOpen }} 处目标分歧待选 · {{ mergeReady }} 项改动可排字</p>
+        <RouterLink class="app-link" to="/merge">前往{{ meta.modules[4] }}</RouterLink>
+        <br />
         <RouterLink class="app-link" to="/handoff">查看{{ meta.modules[3] }}</RouterLink>
       </section>
     </div>
